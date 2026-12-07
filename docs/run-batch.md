@@ -228,20 +228,22 @@ the request marker never dirties the base.
 
 ## Per-task worktrees
 
-`brigade.run_batch_workspace` reserves, creates and validates one checkout per
-isolated task, and batch execution uses it before any worker is submitted:
+Before creating any checkout, Brigade checks the batch's pinned source, every
+isolated task's planned path, and whether each unbound path is available. A
+preflight refusal stops the batch before the first worker starts.
 
-- Before any worker is submitted, and in plan order, each isolated task is
-  prepared. A task whose journal already records a binding replays it: the path
-  is recomputed, the binding is rebuilt, the digests must match, and the
-  checkout is validated before reuse. A task without one is checked for overlap,
-  reserved, created at the pinned base, validated, and recorded as a
-  `task.workspace-bound` fact. A task whose journal already shows an attempt is
-  left to the existing relaunch fence and gets no checkout at all.
+- Brigade prepares prerequisite-free checkouts before submitting workers. At the
+  start of each later stage it prepares a dependent task's checkout only after
+  all of that task's prerequisites have completed successfully.
+- For a new binding, Brigade reserves the path, creates the checkout at the
+  pinned base, validates it and records a `task.workspace-bound` fact. For a
+  recorded binding it recomputes the path and validates the checkout and
+  recorded digests before reuse. The existing relaunch fence handles tasks
+  that already have an attempt.
 - Immediately before each launch the checkout is validated again, including a
   pristine status. A file that appeared between creation and launch refuses that
   task.
-- A workspace refusal refuses only its own task: the closed code is reported at
+- A checkout refusal after preflight applies to its own task: the closed code is reported at
   the launch fence, its journal state is untouched, and nothing launches for it.
   No refusal deletes or repairs anything.
 - Each task checkout holds its own run lock from creation through worker exit,
