@@ -242,6 +242,7 @@ def check_disjoint(
     other_paths: Iterable[Path] = (),
     *,
     recorded: bool = False,
+    registered_roots: Iterable[Path] | None = None,
 ) -> None:
     """Refuse a candidate that is not an isolated direct child of the cache root.
 
@@ -250,6 +251,8 @@ def check_disjoint(
     repository sits below the candidate, and when the candidate's parent is not
     exactly the canonical cache root. A recorded checkout may match its own
     registration; its binding must still be independently validated.
+    Layout preflight can share one registration snapshot. Checks during
+    reservation and creation use the current registrations.
     """
     try:
         target = candidate.expanduser().resolve()
@@ -263,7 +266,8 @@ def check_disjoint(
         raise WorkspaceError(WORKSPACE_OVERLAP, "repo-root")
     if _contains(target, repo):
         raise WorkspaceError(WORKSPACE_OVERLAP, "repo-root")
-    for worktree in registered_worktree_roots(repo):
+    roots = registered_worktree_roots(repo) if registered_roots is None else registered_roots
+    for worktree in roots:
         if recorded and worktree == candidate == target:
             continue
         if _contains(worktree, target) or _contains(target, worktree):

@@ -233,11 +233,20 @@ class BatchExecution:
             task_id: run_batch_workspace.expected_path(self.workspace, self.run_dir.name, task_id)
             for task_id in isolated
         }
+        registered_roots: list[Path] | None = None
         for task_id, path in self.workspace_paths.items():
             state = states[task_id]
             others = (other for member, other in self.workspace_paths.items() if member != task_id)
             try:
-                run_batch_workspace.check_disjoint(path, self.workspace, others, recorded=state.workspace is not None)
+                if registered_roots is None:
+                    registered_roots = run_batch_workspace.registered_worktree_roots(self.workspace)
+                run_batch_workspace.check_disjoint(
+                    path,
+                    self.workspace,
+                    others,
+                    recorded=state.workspace is not None,
+                    registered_roots=registered_roots,
+                )
                 if state.workspace is None:
                     run_batch_workspace.check_available(path)
                 elif self.depends_on[task_id] and state.status == "queued" and not state.cancel_requested:
