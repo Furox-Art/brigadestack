@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from . import fleet_command_deck, fleet_hub as _hub, fleet_hub_routing, fleet_hub_sessions
-from . import fleet_hub_placement, fleet_hub_policy, fleet_policy, fleet_t3_health
+from . import fleet_hub_placement, fleet_hub_policy, fleet_machine_resources, fleet_policy, fleet_t3_health
 from .fleet_hub import FleetHubError
 from .fleet_t3_unknown import T3_UNKNOWN_LABELS
 
@@ -200,13 +200,25 @@ class AdminExtras:
     ci_view: Any = None
     project_page: Any = None
     board: Any = None
+    # Capacity Machines only: node id to its telemetry snapshot reading. None means never loaded.
+    machine_resources: Any = None
 
 
 def load_extras(
-    conn: sqlite3.Connection, path: str, *, operator: bool, worklore_enabled: bool, selected_project: Any
+    conn: sqlite3.Connection,
+    path: str,
+    *,
+    operator: bool,
+    worklore_enabled: bool,
+    selected_project: Any,
+    station_ids: Collection[str] = (),
+    now: datetime,
 ) -> AdminExtras:
     """Per-tab data on the deck's connection. Raises ValueError for an unknown project."""
     extras = AdminExtras()
+    if path == "/deck/capacity":
+        # One bounded read for exactly the stations the Deck shows, never the whole fleet.
+        extras.machine_resources = fleet_machine_resources.load_resources(conn, station_ids, now=now)
     if path == "/deck/reporting":
         from . import fleet_admin_stats
 
@@ -245,7 +257,13 @@ def render(
 
     if path in CAPACITY_TABS:
         return fleet_admin_pages.render_capacity(
-            view, now, nonce=nonce, worklore_enabled=worklore_enabled, tab=CAPACITY_TABS[path], query=query
+            view,
+            now,
+            nonce=nonce,
+            worklore_enabled=worklore_enabled,
+            tab=CAPACITY_TABS[path],
+            query=query,
+            resources=extras.machine_resources,
         )
     if path == "/deck/reporting":
         return fleet_admin_pages.render_reporting(

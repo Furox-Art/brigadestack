@@ -18,6 +18,7 @@ from . import fleet_command_deck as deck
 from . import fleet_deck_activity as activity
 from . import fleet_deck_disclosure as disclosure
 from . import fleet_deck_overview as overview
+from . import fleet_machine_resources as machine_resources
 from .fleet_hub_placement import DEFAULT_THRESHOLD
 from .fleet_machine_label import status_label
 from .fleet_t3_unknown import T3_UNKNOWN_LABELS
@@ -59,7 +60,7 @@ def document(
         view=view,
         worklore_enabled=worklore_enabled,
         refresh=False,
-        extra_css=explorer.CSS,
+        extra_css=explorer.CSS + machine_resources.PANEL_CSS,
         script=explorer.SCRIPT,
     )
 
@@ -431,7 +432,14 @@ def _machine_bars(station: deck.StationView, load: _MachineLoad) -> str:
 
 
 def render_capacity(
-    view: deck.DeckView, now: datetime, *, nonce: str, worklore_enabled: bool, tab: str = "capacity", query: str = ""
+    view: deck.DeckView,
+    now: datetime,
+    *,
+    nonce: str,
+    worklore_enabled: bool,
+    tab: str = "capacity",
+    query: str = "",
+    resources: Mapping[str, machine_resources.MachineResources] | None = None,
 ) -> str:
     if tab == "github-reads":
         # This dedicated tab intentionally shows the whole bounded observation.
@@ -509,6 +517,17 @@ def render_capacity(
         )
     else:
         entries = []
+        readings: dict[str, machine_resources.MachineResources] | None = None
+        if resources is not None:
+            readings = {}
+            for station in view.stations:
+                node = station.station.node_id
+                machine = overview.machine_for(view, station)
+                readings[node] = machine_resources.reconcile(
+                    resources.get(node),
+                    status=overview.station_status(station, machine),
+                    has_machine=machine is not None,
+                )
         for station in view.stations:
             machine = overview.machine_for(view, station)
             status = overview.station_status(station, machine)
@@ -544,6 +563,11 @@ def render_capacity(
                             "OS": machine.os if machine else "unknown",
                             "Enrollment": "" if station.enrolled else "Not enrolled",
                         }
+                    )
+                    + (
+                        machine_resources.render_panel(readings[station.station.node_id])
+                        if readings is not None
+                        else ""
                     )
                     + explorer.agent(
                         "<h3>Evidence</h3>"
@@ -602,6 +626,11 @@ def render_capacity(
             )
         content = (
             '<div id="machines-table">'
+            + (
+                machine_resources.render_summary(machine_resources.summarize(readings, readings))
+                if readings is not None
+                else ""
+            )
             + explorer.render(
                 entries, label="machines", empty=COPY["no_stations"][0], empty_hint=COPY["no_stations"][1], query=query
             )

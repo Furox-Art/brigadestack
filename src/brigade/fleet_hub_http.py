@@ -1129,6 +1129,8 @@ def make_handler(
                         operator=self._roster_auth()[1],
                         worklore_enabled=worklore_http.enabled(),
                         selected_project=selected_project,
+                        station_ids=[station.station.node_id for station in view.stations],
+                        now=now,
                     )
                 except ValueError:
                     self._send_html(400, "Unknown project.\n", content_type=plain)
