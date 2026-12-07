@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Collection, Iterable, Mapping
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from . import fleet_command_deck, fleet_hub as _hub, fleet_hub_routing, fleet_hub_sessions
-from . import fleet_hub_placement, fleet_hub_policy, fleet_policy, fleet_t3_health
+from . import fleet_hub_placement, fleet_hub_policy, fleet_machine_resources, fleet_policy, fleet_t3_health
 from .fleet_hub import FleetHubError
 from .fleet_t3_unknown import T3_UNKNOWN_LABELS
 
@@ -123,9 +123,18 @@ def _machine_pressure(
 
 
 def build_view(
-    conn: sqlite3.Connection, config: fleet_command_deck.DeckConfig, now: datetime
+    conn: sqlite3.Connection,
+    config: fleet_command_deck.DeckConfig,
+    now: datetime,
+    *,
+    projection_now: datetime | None = None,
 ) -> tuple[fleet_command_deck.DeckView, Any, Any]:
-    """The deck view plus the live runs and interactive sessions it was built from."""
+    """The deck view plus the live runs and interactive sessions it was built from.
+
+    ``projection_now`` is the clock for the routing projection's freshness checks. Left out, that projection
+    keeps its own wall clock, as it does for every other caller; Capacity passes its request time so the
+    list, the detail row and the resource cards judge one snapshot against one instant.
+    """
     deck = fleet_command_deck
     nodes = _hub.list_nodes(conn)
     revoked_node_ids = tuple(node["node_id"] for node in nodes if node.get("revoked_at") is not None)
@@ -136,6 +145,7 @@ def build_view(
     interactive_sessions = deck.fetch_interactive_sessions(conn, now=now)
     now_epoch = now.timestamp()
     visible = frozenset(station_ids)
+    clock = {} if projection_now is None else {"now": projection_now}
     # One read snapshot for the session counts, the observer evidence they depend on and the pressure
     # derived from both, all limited to the configured visible nodes: a writer between reads cannot make a
     # count and its trust disagree, and nothing fleet-wide is scanned.
@@ -146,7 +156,7 @@ def build_view(
         # does not scan the table again. Policy machines the Deck does not show are never read.
         observers = fleet_t3_health.observer_reports(conn, visible, now)
         plane = _mark_outside_view(
-            control_plane_from_hub(conn, t3_health=fleet_t3_health.health_from_reports(observers)), visible
+            control_plane_from_hub(conn, t3_health=fleet_t3_health.health_from_reports(observers), **clock), visible
         )
         try:
             standalone: dict[str, int] | None = fleet_hub_sessions.count_standalone_by_node(
@@ -194,19 +204,44 @@ def build_view(
     return view, live_runs, interactive_sessions
 
 
+def capacity_snapshot(conn: sqlite3.Connection, path: str) -> AbstractContextManager[None]:
+    """One read snapshot across the Capacity page's machine projection and its resource rows.
+
+    Only ``/deck/capacity`` reads telemetry twice (the projection in ``build_view``, then the resource
+    cards), so only it is held on one snapshot, with the caller's single ``now``. A writer committing
+    between the two reads cannot make the list and the cards disagree; the next request sees it.
+    Every other route is unchanged.
+    """
+    if path != "/deck/capacity" or conn.in_transaction:
+        return nullcontext()
+    return fleet_hub_placement._read_snapshot(conn)
+
+
 @dataclass
 class AdminExtras:
     reporting: Any = None
     ci_view: Any = None
     project_page: Any = None
     board: Any = None
+    # Capacity Machines only: node id to its telemetry snapshot reading. None means never loaded.
+    machine_resources: Any = None
 
 
 def load_extras(
-    conn: sqlite3.Connection, path: str, *, operator: bool, worklore_enabled: bool, selected_project: Any
+    conn: sqlite3.Connection,
+    path: str,
+    *,
+    operator: bool,
+    worklore_enabled: bool,
+    selected_project: Any,
+    station_ids: Collection[str] = (),
+    now: datetime,
 ) -> AdminExtras:
     """Per-tab data on the deck's connection. Raises ValueError for an unknown project."""
     extras = AdminExtras()
+    if path == "/deck/capacity":
+        # One bounded read for exactly the stations the Deck shows, never the whole fleet.
+        extras.machine_resources = fleet_machine_resources.load_resources(conn, station_ids, now=now)
     if path == "/deck/reporting":
         from . import fleet_admin_stats
 
@@ -245,7 +280,13 @@ def render(
 
     if path in CAPACITY_TABS:
         return fleet_admin_pages.render_capacity(
-            view, now, nonce=nonce, worklore_enabled=worklore_enabled, tab=CAPACITY_TABS[path], query=query
+            view,
+            now,
+            nonce=nonce,
+            worklore_enabled=worklore_enabled,
+            tab=CAPACITY_TABS[path],
+            query=query,
+            resources=extras.machine_resources,
         )
     if path == "/deck/reporting":
         return fleet_admin_pages.render_reporting(
