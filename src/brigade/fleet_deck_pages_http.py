@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Collection, Iterable, Mapping
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -192,6 +192,19 @@ def build_view(
         session_observers={node: (observers[node].last_success_at, observers[node].unknown_reason) for node in visible},
     )
     return view, live_runs, interactive_sessions
+
+
+def capacity_snapshot(conn: sqlite3.Connection, path: str) -> AbstractContextManager[None]:
+    """One read snapshot across the Capacity page's machine projection and its resource rows.
+
+    Only ``/deck/capacity`` reads telemetry twice (the projection in ``build_view``, then the resource
+    cards), so only it is held on one snapshot, with the caller's single ``now``. A writer committing
+    between the two reads cannot make the list and the cards disagree; the next request sees it.
+    Every other route is unchanged.
+    """
+    if path != "/deck/capacity" or conn.in_transaction:
+        return nullcontext()
+    return fleet_hub_placement._read_snapshot(conn)
 
 
 @dataclass

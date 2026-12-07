@@ -12,6 +12,7 @@ import json
 import re
 import secrets
 import sqlite3
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -1084,8 +1085,10 @@ def make_handler(
             except (FleetHubError, sqlite3.Error) as exc:
                 self._send_html(500, f"hub database error: {exc}\n", content_type=plain)
                 return
+            snapshot = ExitStack()
             try:
                 now = datetime.now(timezone.utc)
+                snapshot.enter_context(fleet_deck_pages_http.capacity_snapshot(conn, path))
                 view, live_runs, interactive_sessions = fleet_deck_pages_http.build_view(conn, frozen_deck, now)
                 # The repos page joins the policy authority to the coordination
                 # rows. It is read on the same connection, and a failure to read
@@ -1150,6 +1153,7 @@ def make_handler(
                 self._send_html(500, f"hub database error: {exc}\n", content_type=plain)
                 return
             finally:
+                snapshot.close()
                 conn.close()
             nonce = secrets.token_urlsafe(16)
             if repos_page:

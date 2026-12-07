@@ -167,6 +167,101 @@ def test_capacity_extras_issue_one_bounded_read_for_the_displayed_stations(tmp_p
     conn.close()
 
 
+def _fresh_stamp():
+    return (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+
+
+def _first_get_with_a_writer_between_the_reads(tmp_path, monkeypatch, write):
+    """GET Capacity twice; a writer commits through its own connection between the page's two reads.
+
+    The writer runs right before the resource rows are read, after the machine projection was built,
+    which is the window where the list and the cards could disagree.
+    """
+    real = resources.load_resources
+    fired: list[bool] = []
+    with _start_hub(tmp_path, CONFIG) as (hub, db):
+        _seed(db)
+
+        def racing(conn, node_ids, *, now):
+            if not fired:
+                fired.append(True)
+                writer = fleet_hub.open_db(db)
+                try:
+                    write(writer)
+                finally:
+                    writer.close()
+            return real(conn, node_ids, now=now)
+
+        monkeypatch.setattr(resources, "load_resources", racing)
+        headers = {"Cookie": _login_cookie(hub, "/deck/capacity")}
+        url = f"/deck/capacity?selected={NODE_LINUX}"
+        first = _request(hub, "GET", url, headers=headers)[2]
+        second = _request(hub, "GET", url, headers=headers)[2]
+    assert fired == [True]
+    return first, second
+
+
+def test_concurrent_writer_cannot_split_the_list_cpu_from_the_card(tmp_path, monkeypatch):
+    def write(conn):
+        _observe(conn, NODE_LINUX, load=0.84, observed_at=_fresh_stamp(), memory_pressure=0.63, swap_pressure=0.05)
+
+    first, second = _first_get_with_a_writer_between_the_reads(tmp_path, monkeypatch, write)
+    # One snapshot: the machine list and the card both show the load committed before the request.
+    assert "Reported CPU load: 42%" in first and "<b>42%</b>" in _card(_panel(first), "cpu")
+    assert "84%" not in first
+    # The next response sees the writer's commit, again in both places.
+    assert "Reported CPU load: 84%" in second and "<b>84%</b>" in _card(_panel(second), "cpu")
+    assert "42%" not in second
+
+
+def test_only_the_capacity_machines_route_holds_a_read_snapshot(tmp_path):
+    conn = fleet_hub.init_db(tmp_path / "hub.db")
+    for path in ("/deck/capacity/cloud", "/deck/capacity/github", "/deck/activity", "/deck", "/deck/projects"):
+        with fleet_deck_pages_http.capacity_snapshot(conn, path):
+            assert not conn.in_transaction, path
+    with fleet_deck_pages_http.capacity_snapshot(conn, "/deck/capacity"):
+        assert conn.in_transaction
+        assert conn.execute("PRAGMA query_only").fetchone()[0] == 1
+    assert not conn.in_transaction and conn.execute("PRAGMA query_only").fetchone()[0] == 0
+    conn.execute("BEGIN")  # a caller's own transaction is never taken over or rolled back
+    with fleet_deck_pages_http.capacity_snapshot(conn, "/deck/capacity"):
+        pass
+    assert conn.in_transaction
+    conn.close()
+
+
+def test_a_reported_zero_cpu_is_kept_and_labeled_not_drawn_as_a_measurement(tmp_path):
+    with _start_hub(tmp_path, CONFIG) as (hub, db):
+        _seed(db)
+        conn = fleet_hub.open_db(db)
+        try:
+            _observe(conn, NODE_LINUX, load=0.0, observed_at=_fresh_stamp(), memory_pressure=0.2, swap_pressure=0.0)
+        finally:
+            conn.close()
+        headers = {"Cookie": _login_cookie(hub, "/deck/capacity")}
+        page = _request(hub, "GET", f"/deck/capacity?selected={NODE_LINUX}", headers=headers)[2]
+    cpu = _card(_panel(page), "cpu")
+    assert "<b>0% reported</b>" in cpu and "may be an idle machine or a fallback" in cpu
+    assert "the Hub cannot tell which" in cpu and "<progress" not in cpu
+
+
+def test_fresh_swap_stays_visible_when_the_ram_reading_is_absent(tmp_path):
+    with _start_hub(tmp_path, CONFIG) as (hub, db):
+        _seed(db)
+        conn = fleet_hub.open_db(db)
+        try:
+            _observe(conn, NODE_LINUX, load=0.42, observed_at=_fresh_stamp(), swap_pressure=0.8)
+        finally:
+            conn.close()
+        headers = {"Cookie": _login_cookie(hub, "/deck/capacity")}
+        page = _request(hub, "GET", f"/deck/capacity?selected={NODE_LINUX}", headers=headers)[2]
+    ram = _card(_panel(page), "memory")
+    assert "<b>No reading</b>" in ram and "RAM: not reported." in ram and "Swap in use 80%." in ram
+    # linux-b is stale with swap 88%: its swap stays withheld.
+    stale = _panel(_details(page)["linux-b"][1])
+    assert "88%" not in stale and "Swap in use" not in stale
+
+
 def _page(view, loaded=None):
     return fleet_admin_pages.render_capacity(
         view, NOW, nonce="n", worklore_enabled=False, tab="capacity", query=f"selected={NODE_A}", resources=loaded

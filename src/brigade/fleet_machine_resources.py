@@ -11,14 +11,21 @@ Meaning of each reading (all are node-reported fractions in 0 to 1):
   load average divided by CPU count (capped at 1) when sampling is unavailable.
   The Hub does not store which of the two it received, so the card is named
   "Reported CPU load", which covers both bases, and its note states the fallback.
+  The publisher also reports 0 when the load average itself is unavailable, so a
+  stored 0 is indistinguishable from a genuinely idle machine. The card keeps the
+  0, labels it as possibly idle or an unavailable fallback, and draws no meter.
 * RAM ``memory_pressure``: ``1 - MemAvailable / MemTotal``, the share of RAM not
   available to allocate. It is not process memory use, and a missing reading
   shows as "No reading", never as a percentage.
-* Swap ``swap_pressure``: share of swap in use.
+* Swap ``swap_pressure``: share of swap in use. It is shown whether or not the RAM
+  reading is present, because the node reports the two independently.
 * Disk: no node reports disk space to the Hub, so the card is always unavailable.
 
 ``AdminExtras.machine_resources`` is None when a page never loaded readings (the panel is
 omitted), and a loaded mapping lacks a node when that node has no snapshot (unknown).
+
+"Fresh" on the diagnostics card means only that the snapshot's age is under its own
+TTL. It does not verify the collector or any single reading.
 
 Time reference: a snapshot's age is the Hub's clock at read time minus the
 node-reported ``observed_at``. A snapshot is fresh while its age is under its own
@@ -36,7 +43,7 @@ import math
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 
 from .fleet_event_freshness import CLOCK_SKEW_SECONDS, parse_observation_time
 
@@ -156,16 +163,13 @@ def classify(
     )
 
 
-def load_resources(
-    conn: sqlite3.Connection, node_ids: Iterable[str], *, now: datetime | None = None
-) -> dict[str, MachineResources]:
+def load_resources(conn: sqlite3.Connection, node_ids: Iterable[str], *, now: datetime) -> dict[str, MachineResources]:
     """Classify the stored snapshot of each requested node with one bounded, read-only query.
 
     Only the IDs passed in are read, at most ``MAX_NODES`` of them in sorted order. A node with no row
     is absent from the result (callers treat that as unknown). A Hub whose telemetry table or columns
     predate these fields reads as all-unknown instead of failing; any other database error propagates.
     """
-    current = now or datetime.now(timezone.utc)
     ids = sorted({node for node in node_ids if isinstance(node, str) and node})[:MAX_NODES]
     if not ids:
         return {}
@@ -180,7 +184,7 @@ def load_resources(
             return {}
         raise
     return {
-        str(node): classify(observed, ttl, status, cpu, memory, swap, now=current)
+        str(node): classify(observed, ttl, status, cpu, memory, swap, now=now)
         for node, observed, ttl, status, cpu, memory, swap in rows
     }
 
@@ -242,57 +246,64 @@ def _withheld(resources: MachineResources) -> str:
     return f"No current reading: {resources.reason}"
 
 
+ZERO_CPU_NOTE = (
+    "A reported 0 may be an idle machine or a fallback when the node could not measure load; the Hub cannot tell which."
+)
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _cpu_card(reading: MachineResources, fresh: bool) -> str:
+    title = "Reported CPU load"
+    if fresh and reading.cpu is not None:
+        note = "Node-reported, 0 to 100%. A busy share, or load average per CPU when sampling is unavailable."
+        if reading.cpu == 0.0:
+            # The publisher also reports 0 when load is unavailable, so 0 is not a confirmed measurement:
+            # keep the value, say so, and draw no meter.
+            return _card("cpu", title, "0% reported", f"{ZERO_CPU_NOTE} {note}", tone="unknown")
+        return _card("cpu", title, _percent(reading.cpu), note, bar=reading.cpu)
+    why = (reading.gaps or {}).get("cpu", "") if fresh else _withheld(reading)
+    return _card("cpu", title, "No reading", why, tone="unknown")
+
+
+def _memory_card(reading: MachineResources, fresh: bool) -> str:
+    title = "RAM unavailable to allocate"
+    gaps = reading.gaps or {}
+    swap = (
+        f"Swap in use {_percent(reading.swap)}."
+        if fresh and reading.swap is not None
+        else f"Swap: {gaps['swap']}."
+        if fresh and "swap" in gaps
+        else "Swap: no current reading."
+    )
+    if fresh and reading.memory is not None:
+        note = (
+            "Share of RAM not available to allocate (1 - MemAvailable/MemTotal), not process use. "
+            f"A missing reading shows as No reading. {swap}"
+        )
+        return _card("memory", title, f"{_percent(reading.memory)} unavailable", note, bar=reading.memory)
+    # Swap is reported separately from RAM, so a fresh swap figure stays visible beside an absent RAM one.
+    why = f"RAM: {gaps.get('memory', 'not reported')}. {swap}" if fresh else _withheld(reading)
+    return _card("memory", title, "No reading", why, tone="unknown")
+
+
 def render_panel(resources: MachineResources | None) -> str:
     """The four cards for one machine. ``None`` (no row) renders as unknown, never as zero."""
     reading = resources or _MISSING
     fresh = reading.state == FRESH
-    gaps = reading.gaps or {}
-    absent = "No reading"
-    cards = []
-    cpu_note = "Node-reported, 0 to 100%. A busy share, or load average per CPU when sampling is unavailable."
-    cards.append(
-        _card("cpu", "Reported CPU load", _percent(reading.cpu), cpu_note, bar=reading.cpu)
-        if fresh and reading.cpu is not None
-        else _card(
-            "cpu", "Reported CPU load", absent, gaps.get("cpu", "") if fresh else _withheld(reading), tone="unknown"
-        )
-    )
-    swap = (
-        f"Swap in use {_percent(reading.swap)}"
-        if fresh and reading.swap is not None
-        else f"Swap: {gaps['swap']}"
-        if fresh and "swap" in gaps
-        else "Swap: no current reading"
-    )
-    ram_note = (
-        "Share of RAM not available to allocate (1 - MemAvailable/MemTotal), not process use. "
-        f"A missing reading shows as No reading. {swap}."
-    )
-    cards.append(
-        _card(
-            "memory",
-            "RAM unavailable to allocate",
-            f"{_percent(reading.memory)} unavailable",
-            ram_note,
-            bar=reading.memory,
-        )
-        if fresh and reading.memory is not None
-        else _card(
-            "memory",
-            "RAM unavailable to allocate",
-            absent,
-            gaps.get("memory", "") if fresh else _withheld(reading),
-            tone="unknown",
-        )
-    )
-    cards.append(_card("disk", "Disk", "Unavailable", "No node reports disk space to the Hub.", tone="unknown"))
+    cards = [
+        _cpu_card(reading, fresh),
+        _memory_card(reading, fresh),
+        _card("disk", "Disk", "Unavailable", "No node reports disk space to the Hub.", tone="unknown"),
+    ]
     if reading.state == UNKNOWN:
-        headline, note = "Unknown", reading.reason[:1].upper() + reading.reason[1:]
+        headline, note = "Unknown", _cap(reading.reason)
     else:
         headline = "Fresh" if fresh else "Stale"
         note = f"Observed {_age(reading.age_seconds)} ago, TTL {reading.ttl_seconds}s. Node status: {reading.status}."
-        if not fresh:
-            note += f" {reading.reason[:1].upper() + reading.reason[1:]}."
+        note += " Fresh means the snapshot age is under its TTL." if fresh else f" {_cap(reading.reason)}."
     cards.append(_card("diagnostics", "Diagnostics", headline, note, tone="" if fresh else "unknown"))
     return (
         f'<section class="resource-panel" aria-label="Resource telemetry" data-state="{reading.state}">'

@@ -71,7 +71,9 @@ def test_a_real_zero_is_shown_as_zero_but_a_missing_value_is_not():
     zero = classify(cpu=0.0, memory=0.0, swap=0.0)
     html = resources.render_panel(zero)
     assert zero.state == FRESH and zero.cpu == 0.0
-    assert html.count("<b>0%</b>") == 1 and html.count("<b>0% unavailable</b>") == 1
+    cpu = html.split('data-metric="cpu"')[1].split("</div>")[0]
+    assert html.count("<b>0% reported</b>") == 1 and html.count("<b>0% unavailable</b>") == 1
+    assert "<b>0%</b>" not in html and "<progress" not in cpu  # a 0 is kept but never drawn as a measured meter
 
     missing = classify(cpu=None, memory=None, swap=None)
     html = resources.render_panel(missing)
@@ -311,3 +313,62 @@ def test_reconcile_keeps_current_stale_and_unknown_snapshots_and_missing_machine
     none = resources.reconcile(fresh, status="working", has_machine=False)
     assert none.state == UNKNOWN and none.cpu is None and "no telemetry record" in none.reason
     assert resources.reconcile(None, status="idle", has_machine=True).state == UNKNOWN
+
+
+def _card(panel, metric):
+    return panel.split(f'data-metric="{metric}"')[1].split("</div>")[0]
+
+
+def test_reported_zero_cpu_is_labeled_as_idle_or_an_unavailable_fallback():
+    panel = resources.render_panel(classify(cpu=0.0))
+    cpu = _card(panel, "cpu")
+    assert "<b>0% reported</b>" in cpu and 'data-tone="unknown"' in cpu
+    assert "may be an idle machine or a fallback when the node could not measure load" in cpu
+    assert "the Hub cannot tell which" in cpu
+    assert "<progress" not in cpu
+    # A non-zero reading keeps its plain headline and meter, and carries no caveat.
+    other = _card(resources.render_panel(classify(cpu=0.01)), "cpu")
+    assert "<b>1%</b>" in other and "<progress" in other and "cannot tell" not in other
+
+
+def test_a_genuine_idle_row_and_the_publisher_fallback_row_are_the_same_record(conn):
+    # The publisher reports load 0.0 both for an idle host and when os.getloadavg() fails
+    # (ops/fleet-telemetry/fleet-telemetry-publish `_load`). The Hub stores only load, memory and swap,
+    # so nothing in a stored row tells the two apart and the panel renders them identically.
+    seed(conn, "node-idle", cpu=0.0, memory=0.4, swap=0.0)
+    seed(conn, "node-fallback", cpu=0.0, memory=0.4, swap=0.0)
+    columns = "load, memory_pressure, swap_pressure, status, ttl_seconds"
+    rows = [
+        conn.execute(f"SELECT {columns} FROM fleet_machine_telemetry WHERE node_id=?", (n,)).fetchone()
+        for n in ("node-idle", "node-fallback")
+    ]
+    assert tuple(rows[0]) == tuple(rows[1])
+    loaded = resources.load_resources(conn, ["node-idle", "node-fallback"], now=NOW)
+    assert loaded["node-idle"] == loaded["node-fallback"]
+    assert resources.render_panel(loaded["node-idle"]) == resources.render_panel(loaded["node-fallback"])
+
+
+def test_fresh_swap_is_shown_when_the_ram_reading_is_absent():
+    # MemAvailable missing means no RAM figure, but swap comes from the same file and is independent.
+    panel = resources.render_panel(classify(memory=None, swap=0.8))
+    ram = _card(panel, "memory")
+    assert "<b>No reading</b>" in ram and "RAM: not reported." in ram
+    assert "Swap in use 80%." in ram and "<progress" not in ram
+    # An absent swap reading says so instead of reading as 0%.
+    none = _card(resources.render_panel(classify(memory=None, swap=None)), "memory")
+    assert "Swap: not reported." in none and "0%" not in none
+
+
+def test_stale_snapshot_withholds_swap_and_every_number():
+    stale = classify(observed_at=stamp(500), ttl_seconds=120, cpu=0.9, memory=0.95, swap=0.8)
+    assert stale.state == STALE
+    panel = resources.render_panel(stale)
+    assert "80%" not in panel and "90%" not in panel and "95%" not in panel and "Swap in use" not in panel
+    assert "Withheld: last report" in _card(panel, "memory")
+
+
+def test_diagnostics_fresh_means_snapshot_age_only():
+    diagnostics = _card(resources.render_panel(classify()), "diagnostics")
+    assert "<b>Fresh</b>" in diagnostics and "Fresh means the snapshot age is under its TTL." in diagnostics
+    stale = _card(resources.render_panel(classify(observed_at=stamp(500), ttl_seconds=120)), "diagnostics")
+    assert "Fresh means" not in stale
