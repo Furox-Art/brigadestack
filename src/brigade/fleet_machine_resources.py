@@ -12,8 +12,8 @@ Meaning of each reading (all are node-reported fractions in 0 to 1):
   The Hub does not store which of the two it received, so the card is named
   "Reported CPU load", which covers both bases, and its note states the fallback.
   The publisher also reports 0 when the load average itself is unavailable, so a
-  stored 0 is indistinguishable from a genuinely idle machine. The card keeps the
-  0, labels it as possibly idle or an unavailable fallback, and draws no meter.
+  stored 0 is indistinguishable from a genuinely idle machine. Every place that shows
+  it keeps the 0, labels it ``ZERO_CPU_LABEL``, and draws no meter.
 * RAM ``memory_pressure``: ``1 - MemAvailable / MemTotal``, the share of RAM not
   available to allocate. It is not process memory use, and a missing reading
   shows as "No reading", never as a percentage.
@@ -246,6 +246,8 @@ def _withheld(resources: MachineResources) -> str:
     return f"No current reading: {resources.reason}"
 
 
+# Exact wording for a stored CPU 0 everywhere the Capacity page shows it: the list, the detail row and the card.
+ZERO_CPU_LABEL = "0% · may be idle or unavailable"
 ZERO_CPU_NOTE = (
     "A reported 0 may be an idle machine or a fallback when the node could not measure load; the Hub cannot tell which."
 )
@@ -262,7 +264,7 @@ def _cpu_card(reading: MachineResources, fresh: bool) -> str:
         if reading.cpu == 0.0:
             # The publisher also reports 0 when load is unavailable, so 0 is not a confirmed measurement:
             # keep the value, say so, and draw no meter.
-            return _card("cpu", title, "0% reported", f"{ZERO_CPU_NOTE} {note}", tone="unknown")
+            return _card("cpu", title, ZERO_CPU_LABEL, f"{ZERO_CPU_NOTE} {note}", tone="unknown")
         return _card("cpu", title, _percent(reading.cpu), note, bar=reading.cpu)
     why = (reading.gaps or {}).get("cpu", "") if fresh else _withheld(reading)
     return _card("cpu", title, "No reading", why, tone="unknown")

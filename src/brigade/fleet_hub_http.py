@@ -1089,7 +1089,9 @@ def make_handler(
             try:
                 now = datetime.now(timezone.utc)
                 snapshot.enter_context(fleet_deck_pages_http.capacity_snapshot(conn, path))
-                view, live_runs, interactive_sessions = fleet_deck_pages_http.build_view(conn, frozen_deck, now)
+                view, live_runs, interactive_sessions = fleet_deck_pages_http.build_view(
+                    conn, frozen_deck, now, projection_now=now if path == "/deck/capacity" else None
+                )
                 # The repos page joins the policy authority to the coordination
                 # rows. It is read on the same connection, and a failure to read
                 # it is reported as unknown rather than dropping the page.

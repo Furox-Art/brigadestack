@@ -72,7 +72,7 @@ def test_a_real_zero_is_shown_as_zero_but_a_missing_value_is_not():
     html = resources.render_panel(zero)
     assert zero.state == FRESH and zero.cpu == 0.0
     cpu = html.split('data-metric="cpu"')[1].split("</div>")[0]
-    assert html.count("<b>0% reported</b>") == 1 and html.count("<b>0% unavailable</b>") == 1
+    assert html.count(f"<b>{resources.ZERO_CPU_LABEL}</b>") == 1 and html.count("<b>0% unavailable</b>") == 1
     assert "<b>0%</b>" not in html and "<progress" not in cpu  # a 0 is kept but never drawn as a measured meter
 
     missing = classify(cpu=None, memory=None, swap=None)
@@ -322,7 +322,8 @@ def _card(panel, metric):
 def test_reported_zero_cpu_is_labeled_as_idle_or_an_unavailable_fallback():
     panel = resources.render_panel(classify(cpu=0.0))
     cpu = _card(panel, "cpu")
-    assert "<b>0% reported</b>" in cpu and 'data-tone="unknown"' in cpu
+    assert "<b>0% · may be idle or unavailable</b>" in cpu and 'data-tone="unknown"' in cpu
+    assert resources.ZERO_CPU_LABEL == "0% · may be idle or unavailable"
     assert "may be an idle machine or a fallback when the node could not measure load" in cpu
     assert "the Hub cannot tell which" in cpu
     assert "<progress" not in cpu

@@ -123,9 +123,18 @@ def _machine_pressure(
 
 
 def build_view(
-    conn: sqlite3.Connection, config: fleet_command_deck.DeckConfig, now: datetime
+    conn: sqlite3.Connection,
+    config: fleet_command_deck.DeckConfig,
+    now: datetime,
+    *,
+    projection_now: datetime | None = None,
 ) -> tuple[fleet_command_deck.DeckView, Any, Any]:
-    """The deck view plus the live runs and interactive sessions it was built from."""
+    """The deck view plus the live runs and interactive sessions it was built from.
+
+    ``projection_now`` is the clock for the routing projection's freshness checks. Left out, that projection
+    keeps its own wall clock, as it does for every other caller; Capacity passes its request time so the
+    list, the detail row and the resource cards judge one snapshot against one instant.
+    """
     deck = fleet_command_deck
     nodes = _hub.list_nodes(conn)
     revoked_node_ids = tuple(node["node_id"] for node in nodes if node.get("revoked_at") is not None)
@@ -136,6 +145,7 @@ def build_view(
     interactive_sessions = deck.fetch_interactive_sessions(conn, now=now)
     now_epoch = now.timestamp()
     visible = frozenset(station_ids)
+    clock = {} if projection_now is None else {"now": projection_now}
     # One read snapshot for the session counts, the observer evidence they depend on and the pressure
     # derived from both, all limited to the configured visible nodes: a writer between reads cannot make a
     # count and its trust disagree, and nothing fleet-wide is scanned.
@@ -146,7 +156,7 @@ def build_view(
         # does not scan the table again. Policy machines the Deck does not show are never read.
         observers = fleet_t3_health.observer_reports(conn, visible, now)
         plane = _mark_outside_view(
-            control_plane_from_hub(conn, t3_health=fleet_t3_health.health_from_reports(observers)), visible
+            control_plane_from_hub(conn, t3_health=fleet_t3_health.health_from_reports(observers), **clock), visible
         )
         try:
             standalone: dict[str, int] | None = fleet_hub_sessions.count_standalone_by_node(

@@ -393,7 +393,8 @@ def _machine_load(
     cpu_text = "unknown"
     if cpu is not None and math.isfinite(cpu):
         cpu = min(max(cpu, 0.0), 1.0)
-        cpu_text = _percent(cpu)
+        # A stored 0 is also what the publisher sends when it cannot read load, so it is never a measurement.
+        cpu_text = machine_resources.ZERO_CPU_LABEL if cpu == 0.0 else _percent(cpu)
     else:
         cpu = None
     placement = view.machine_pressure.get(machine.node_id, (None, None))[1]
@@ -411,7 +412,7 @@ def _machine_bars(station: deck.StationView, load: _MachineLoad) -> str:
     """List-row resource lines. A bar appears only where a real measurement backs it."""
     capacity = station.station.capacity
     rows = [f'<span class="resource-note">Reported CPU load: {_esc(load.cpu_text)}</span>']
-    if load.cpu is not None:
+    if load.cpu:  # no meter for None or a stored 0
         rows.append(
             f'<progress value="{round(min(load.cpu, 1.0) * 100)}" max="100" aria-label="Reported CPU load {_esc(load.cpu_text)}"></progress>'
         )

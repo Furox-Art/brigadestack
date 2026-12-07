@@ -56,11 +56,12 @@ visible; a stale snapshot withholds every figure, swap included.
 
 The publisher reports a load of 0 both for an idle machine and when it cannot read
 the load average at all (`_load` returns 0.0 on that error). The Hub stores only
-`load`, so a stored 0 cannot be told apart from a measured one. The card keeps the
-0, headlines it as "0% reported", says it may be an idle machine or a fallback when
-the node could not measure load, and draws no meter, so nothing implies a confirmed
-measurement. Telling the two apart needs a new publisher signal, which is outside
-this panel.
+`load`, so a stored 0 cannot be told apart from a measured one. The Capacity list,
+the selected machine's "Reported CPU load" row and the resource card each keep the 0
+and print exactly "0% · may be idle or unavailable". None of the three draws a
+meter, so nothing implies a confirmed measurement. Any other reading keeps its plain
+percentage and its meter. Telling the two apart needs a new publisher signal, which
+is outside this panel.
 
 Placement can apply a stricter policy TTL than the report's own. A fresh card does
 not prove that placement still trusts the machine.
@@ -81,12 +82,19 @@ claims, seats, credential state, Center URL or any host path.
 
 `fleet_deck_pages_http.load_extras` calls `load_resources` once for the
 `/deck/capacity` page only, with the station IDs the Deck shows, so a request reads
-one bounded set of rows and no other tab reads telemetry. For that route the handler
-holds one read snapshot across `build_view` (the machine projection and its CPU
-figure) and the resource rows, with the request's single `now`. A writer that commits
-between the two reads cannot make the list and the cards disagree: the response
-shows the state before the commit, and the next response shows the commit. Every
-other route is unchanged. The result rides on
+one bounded set of rows. Only the resource panel's own read is limited to that
+route: other Deck pages still build their machine projection from telemetry, as
+before. For `/deck/capacity` the handler also holds one read snapshot across
+`build_view` (the machine projection and its CPU figure) and the resource rows, and
+passes the request's single timestamp to the routing projection (`build_view`'s
+`projection_now`, then `control_plane_status(now=...)`), so the list, the detail row
+and the cards judge freshness at one instant. A report 299 seconds old against a
+300 second TTL reads current in all three even if the wall clock has moved on, and a
+report at exactly 300 seconds or older is withheld in all three. A writer that
+commits between the two reads cannot make them disagree: the response shows the state
+before the commit, and the next response shows the commit. Callers that pass no
+clock, including the status API and every other Deck page, keep the wall clock and
+the semantics they had. The result rides on
 `AdminExtras.machine_resources` into `render_capacity(resources=...)`. `None` there
 means the page never loaded readings and the panel is omitted. A loaded mapping that lacks a node means that node has no
 snapshot, which reads as unknown. `fleet_admin_pages.render_capacity` aligns each
