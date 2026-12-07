@@ -243,10 +243,13 @@ class BatchExecution:
                 elif self.depends_on[task_id] and state.status == "queued" and not state.cancel_requested:
                     self._replay_binding(task_id, state.workspace)
             except run_batch_workspace.WorkspaceError as exc:
-                self.refusal = (exc.code, f"task {task_id} workspace {exc.code}: {exc.reason}")
-                raise BatchError(*self.refusal) from exc
+                if self.depends_on[task_id]:
+                    # Reject an invalid downstream path before its prerequisites launch.
+                    self.refusal = (exc.code, f"task {task_id} workspace {exc.code}: {exc.reason}")
+                    raise BatchError(*self.refusal) from exc
+                self.workspace_refusals[task_id] = (exc.code, exc.reason)
         for task_id in isolated:
-            if not self.depends_on[task_id]:
+            if not self.depends_on[task_id] and task_id not in self.workspace_refusals:
                 self._prepare_workspace(stack, task_id, states[task_id])
 
     def _prepare_workspace(self, stack: contextlib.ExitStack, task_id: str, state: run_tasks.TaskResult) -> None:

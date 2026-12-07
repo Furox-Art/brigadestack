@@ -657,3 +657,30 @@ def test_downstream_path_taken_after_preflight_is_never_adopted(site, capsys, mo
     assert result["tasks"]["b"]["checkout_created"] is False
     assert result["tasks"]["b"]["refusal"] == {"code": "workspace-exists", "reason": "path"}
     assert (site.path_for("b") / "foreign.txt").read_text() == "leave in place\n"
+
+
+def test_taken_root_checkout_refuses_only_that_task_in_first_wave(site, capsys, monkeypatch):
+    import hashlib
+
+    seen = record_cwd(monkeypatch)
+    run_id = "batch-" + hashlib.sha256(b"req").hexdigest()
+    taken = workspace.expected_path(site.repo, run_id, "a")
+    taken.mkdir(parents=True)
+    tasks = [
+        site.task("a", isolation="worktree"),
+        site.task("b", isolation="worktree"),
+        site.task("c", isolation="worktree", depends_on=["a"]),
+    ]
+    rc, result, err = invoke(site, capsys, tasks)
+    assert rc == 2, err
+    assert result["tasks"]["a"]["status"] == "queued"
+    assert result["tasks"]["a"]["refusal"] == {"code": "workspace-exists", "reason": "path"}
+    assert seen == {"b": site.path_for("b")}
+    assert result["tasks"]["b"]["status"] == "completed"
+    states = {state.handle.spec.task_id: state for state in run_tasks.read_tasks(site.run_dir())}
+    for task_id in ("a", "c"):
+        assert states[task_id].status == "queued"
+        assert states[task_id].handle.attempt_id is None
+        assert states[task_id].workspace is None
+    assert list(taken.iterdir()) == []
+    assert not site.path_for("c").exists()

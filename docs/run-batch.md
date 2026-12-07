@@ -94,7 +94,7 @@ Multilingual Plane as surrogate pairs. A golden vector in
 | A task may name an admitted capability instead of a seat, resolved once at acceptance before any worker launches. | [Capability selection](#capability-selection) |
 | Each task is shared (the default) or worktree isolated, and multiple shared writable tasks in the same dependency layer are refused. | [Isolation and concurrency](#isolation-and-concurrency) |
 | When any task requests worktree isolation, the request pins a clean 40-character Git HEAD revision at acceptance. | [Base revision pin](#base-revision-pin) |
-| Batch execution reserves, creates, and validates one checkout per isolated task before submitting any worker. | [Per-task worktrees](#per-task-worktrees) |
+| Batch execution checks all isolated paths up front and prepares dependent checkouts after their prerequisites succeed. | [Per-task worktrees](#per-task-worktrees) |
 | Setting `verify` to true runs the repository's required tests after local workers exit and their isolated worktrees settle. | [Coordinator verification](#coordinator-verification) |
 | An explicit integrate command merges retained candidate commits in order onto a new integration branch without touching the caller checkout. | [Integration](#integration) |
 | Removing a per-task worktree is an explicit final step that refuses to delete a checkout holding the only copy of work. | [Disposal](#disposal) |
@@ -230,7 +230,9 @@ the request marker never dirties the base.
 
 Before creating any checkout, Brigade checks the batch's pinned source, every
 isolated task's planned path, and whether each unbound path is available. A
-preflight refusal stops the batch before the first worker starts.
+source refusal or a failed path check for a dependent task stops the batch
+before the first worker starts. A failed path check for a prerequisite-free
+task is reported on that task, and eligible workers in its wave can still run.
 
 - Brigade prepares prerequisite-free checkouts before submitting workers. At the
   start of each later stage it prepares a dependent task's checkout only after
@@ -243,9 +245,9 @@ preflight refusal stops the batch before the first worker starts.
 - Immediately before each launch the checkout is validated again, including a
   pristine status. A file that appeared between creation and launch refuses that
   task.
-- A checkout refusal after preflight applies to its own task: the closed code is reported at
-  the launch fence, its journal state is untouched, and nothing launches for it.
-  No refusal deletes or repairs anything.
+- A task-level checkout refusal reports its code and reason at the launch
+  fence. Without a cancellation request, the task stays queued and
+  attempt-free. Brigade leaves existing checkouts and files in place.
 - Each task checkout holds its own run lock from creation through worker exit,
   so `brigade runs prune-worktrees` skips a live task worktree. A `brigade` run
   started inside a task checkout while the batch holds that lock waits or
