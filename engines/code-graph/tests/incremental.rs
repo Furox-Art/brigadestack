@@ -1754,3 +1754,131 @@ fn incremental_sync_matches_cold_rebuild_over_seeded_random_edits() {
         assert_incremental_equals_cold(&conn, root, &format!("random step {step}: {label} {file}"));
     }
 }
+
+#[test]
+fn single_file_edge_rebuild_matches_cold_without_touching_unrelated_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let conn = open_graph(root);
+    let mut tree = EditedTree {
+        root: root.to_path_buf(),
+        clock: 0,
+    };
+    for (path, content) in [
+        ("core.py", "def work():\n    pass\n"),
+        ("other.py", "def spare():\n    pass\n"),
+        ("facade.py", "from core import work as published\n"),
+        ("bridge.py", "from facade import *\n"),
+        (
+            "caller.py",
+            "from bridge import published as run\nfrom bridge import *\n\ndef caller():\n    work()\n    run()\n    published()\n    added()\n",
+        ),
+        ("service.ts", "export function work() {}\n"),
+        (
+            "caller.ts",
+            "import { work as run } from './service';\nfunction caller() { run(); }\n",
+        ),
+        ("unrelated.rs", "fn work() {}\nfn run() { work(); }\n"),
+    ] {
+        tree.apply(&Op::Write(path, content.into()));
+    }
+    sync_repo(&conn, root).unwrap();
+    assert_incremental_equals_cold(&conn, root, "initial graph");
+    let unrelated_edges: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM edges JOIN symbols ON edges.source = symbols.id
+             WHERE symbols.file_path = 'unrelated.rs'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unrelated_edges, 1);
+    conn.execute_batch(
+        "CREATE TRIGGER protect_unrelated BEFORE DELETE ON edges
+         WHEN OLD.source IN (SELECT id FROM symbols WHERE file_path = 'unrelated.rs')
+         BEGIN SELECT RAISE(ABORT, 'unrelated edge rewritten'); END;",
+    )
+    .unwrap();
+
+    for (step, path, contents) in [
+        ("unique to ambiguous", "other.py", "def work():\n    pass\n"),
+        (
+            "ambiguous to unique and a new target",
+            "other.py",
+            "def added():\n    pass\n",
+        ),
+        (
+            "rename the source of the re-export",
+            "core.py",
+            "def renamed():\n    pass\n",
+        ),
+        (
+            "redirect the transitive alias and star export",
+            "facade.py",
+            "from core import renamed as published\n",
+        ),
+        (
+            "hide a name from the star import",
+            "facade.py",
+            "from core import renamed as published\n__all__ = []\n",
+        ),
+        (
+            "delete the re-exported definition",
+            "core.py",
+            "# empty module\n",
+        ),
+        (
+            "rename a TypeScript alias target",
+            "service.ts",
+            "export function different() {}\n",
+        ),
+    ] {
+        tree.apply(&Op::Write(path, contents.into()));
+        assert!(!sync_repo(&conn, root).unwrap().unchanged, "{step}");
+        assert_incremental_equals_cold(&conn, root, step);
+    }
+
+    let before = snapshot(&conn);
+    tree.apply(&Op::Remove("other.py"));
+    let error = sync_repo(&conn, root).unwrap_err();
+    assert!(error.to_string().contains("unrelated edge rewritten"));
+    assert_eq!(snapshot(&conn), before, "topology fallback must roll back");
+    conn.execute("DROP TRIGGER protect_unrelated", []).unwrap();
+    assert_eq!(sync_repo(&conn, root).unwrap().deleted, 1);
+    assert_incremental_equals_cold(&conn, root, "file removal fallback");
+
+    conn.execute_batch("DELETE FROM edges; DELETE FROM meta WHERE key = 'resolver_version';")
+        .unwrap();
+    tree.apply(&Op::Write("core.py", "def work():\n    pass\n".into()));
+    assert!(!sync_repo(&conn, root).unwrap().unchanged);
+    assert_incremental_equals_cold(
+        &conn,
+        root,
+        "resolver version fallback on a single-file edit",
+    );
+}
+
+#[test]
+fn single_file_edge_rebuild_rolls_back_if_resolving_an_unchanged_caller_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_file(root.join("a.py"), "def work():\n    pass\n");
+    write_file(root.join("b.py"), "def caller():\n    work()\n");
+    let conn = open_graph(root);
+    sync_repo(&conn, root).unwrap();
+    assert_eq!(edge_count(&conn), 1);
+    let before = snapshot(&conn);
+    write_file(root.join("a.py"), "def work():\n    return 2\n");
+
+    conn.execute_batch(
+        "CREATE TRIGGER fail_edge_insert BEFORE INSERT ON edges
+         BEGIN SELECT RAISE(ABORT, 'simulated edge insert failure'); END;",
+    )
+    .unwrap();
+    let error = sync_repo(&conn, root).unwrap_err();
+    assert!(error.to_string().contains("simulated edge insert failure"));
+    assert_eq!(snapshot(&conn), before);
+    conn.execute("DROP TRIGGER fail_edge_insert", []).unwrap();
+    sync_repo(&conn, root).unwrap();
+    assert_incremental_equals_cold(&conn, root, "retry");
+}

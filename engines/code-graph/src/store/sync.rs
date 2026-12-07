@@ -20,7 +20,7 @@ use crate::store::persist::{
 use crate::store::repo_policy::{
     ensure_index_ignored, guard_unsafe_root, has_git_marker, write_branch_meta,
 };
-use crate::store::resolve::rebuild_edges;
+use crate::store::resolve::{EdgeEdit, rebuild_edges};
 use crate::store::schema::{SchemaUpgrade, clear_parse_census_pending};
 use crate::store::skipped::{clear_skipped, load_skipped, record_skipped, skipped_reason_counts};
 use crate::store::walk::{Entry, collect_sync_walk};
@@ -119,6 +119,17 @@ pub fn sync_repo_force(conn: &Connection, root: &Path, force: bool) -> Result<Sy
         .map(|entry| entry.rel.as_str())
         .collect();
     purge.extend(deleted.iter().map(String::as_str));
+    let edit = match purge.as_slice() {
+        [path]
+            if !force
+                && upgrade == SchemaUpgrade::None
+                && deleted.is_empty()
+                && db_files.contains_key(*path) =>
+        {
+            EdgeEdit::capture(&tx, path)?
+        }
+        _ => None,
+    };
     for path in &purge {
         purge_file_graph(&tx, path)?;
     }
@@ -139,7 +150,7 @@ pub fn sync_repo_force(conn: &Connection, root: &Path, force: bool) -> Result<Sy
         }
     }
 
-    rebuild_edges(&tx)?;
+    rebuild_edges(&tx, edit)?;
     if force_full_reindex {
         clear_parse_census_pending(&tx)?;
     }
