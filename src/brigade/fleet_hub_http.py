@@ -1089,8 +1089,11 @@ def make_handler(
             try:
                 now = datetime.now(timezone.utc)
                 snapshot.enter_context(fleet_deck_pages_http.capacity_snapshot(conn, path))
+                # Only Capacity passes the request time to the routing projection; every other route keeps the
+                # call it always made.
+                capacity_clock = {"projection_now": now} if path == "/deck/capacity" else {}
                 view, live_runs, interactive_sessions = fleet_deck_pages_http.build_view(
-                    conn, frozen_deck, now, projection_now=now if path == "/deck/capacity" else None
+                    conn, frozen_deck, now, **capacity_clock
                 )
                 # The repos page joins the policy authority to the coordination
                 # rows. It is read on the same connection, and a failure to read

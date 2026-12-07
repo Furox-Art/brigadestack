@@ -1767,8 +1767,7 @@ def snapshot(
     conn: sqlite3.Connection, *, include_center_links: bool = False, t3_health: Any = _HEALTH_UNREAD, now: Any = None
 ) -> dict[str, Any]:
     """Safe UI contract. Missing counts stay unknown, never invented as zero.
-
-    ``now`` (a timezone-aware datetime) is the caller's clock for every check here; left out it is the wall clock.
+    ``now`` is the caller's timezone-aware clock; left out it is sampled after the policy read, as before.
 
     ``t3_health`` is the ``fleet_t3_health.classify_nodes`` result when the caller has already read it
     inside its own snapshot (the Deck does, for the nodes it shows). Left out, this reads it itself, so
@@ -1779,14 +1778,15 @@ def snapshot(
     ensure_schema(conn)
     # A Center URL and the telemetry it belongs to must come from the same read.
     with _read_snapshot(conn):
-        return _snapshot(conn, include_center_links=include_center_links, t3_health=t3_health, now=now or _now())
+        return _snapshot(conn, include_center_links=include_center_links, t3_health=t3_health, now=now)
 
 
 def _snapshot(
-    conn: sqlite3.Connection, *, include_center_links: bool, t3_health: Any = _HEALTH_UNREAD, now: datetime
+    conn: sqlite3.Connection, *, include_center_links: bool, t3_health: Any = _HEALTH_UNREAD, now: Any = None
 ) -> dict[str, Any]:
     current = fleet_hub_policy.current_policy(conn)
     document = current["document"]
+    now = _now() if now is None else now
     routing = document.get("routing") or {}
     seats = document.get("seats") or {}
     # Imported here: fleet_t3_health imports this module at load time.

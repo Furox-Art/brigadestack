@@ -304,8 +304,10 @@ def test_concurrent_writer_cannot_split_the_list_detail_and_card(
     first, second = _first_get_with_a_writer_between_the_reads(tmp_path, monkeypatch, write, seed_before)
     # One snapshot: the list, the detail row and the card all show the load committed before the request.
     assert _cpu_places(first)[1:3] + _cpu_places(first)[4:] == (shown_before, shown_before, shown_before)
+    assert shown_after not in first  # the writer's value (84% in the original case) appears nowhere in the response
     # The next response sees the writer's commit, again in all three.
     assert _cpu_places(second)[1:3] + _cpu_places(second)[4:] == (shown_after, shown_after, shown_after)
+    assert shown_before not in second  # and the earlier value (42% in the original case) is gone everywhere
 
 
 def test_only_the_capacity_machines_route_holds_a_read_snapshot(tmp_path):
@@ -397,4 +399,20 @@ def test_routing_callers_keep_the_wall_clock_unless_they_pass_a_clock(tmp_path):
     clocked_view, _runs, _sessions = fleet_deck_pages_http.build_view(conn, config, later, projection_now=later)
     assert _deck_reason(default_view.control_plane) != "stale-telemetry"  # build_view without it is unchanged
     assert _deck_reason(clocked_view.control_plane) == "stale-telemetry"
+    conn.close()
+
+
+def test_default_routing_snapshot_samples_the_clock_after_reading_policy(tmp_path, monkeypatch):
+    # /policy/status and every other caller without a clock sample it once, after the policy read. Only a
+    # caller-supplied clock replaces that sample.
+    conn = _routing_conn(tmp_path, observed_age=10)
+    events: list[str] = []
+    real_policy, real_now = fleet_hub_policy.current_policy, fleet_hub_routing._now
+    monkeypatch.setattr(fleet_hub_policy, "current_policy", lambda c: (events.append("policy"), real_policy(c))[1])
+    monkeypatch.setattr(fleet_hub_routing, "_now", lambda: (events.append("now"), real_now())[1])
+    fleet_hub_routing.control_plane_status(conn)
+    assert events.index("policy") < events.index("now")
+    events.clear()
+    fleet_hub_routing.control_plane_status(conn, now=datetime.now(timezone.utc))
+    assert "policy" in events and "now" not in events
     conn.close()
