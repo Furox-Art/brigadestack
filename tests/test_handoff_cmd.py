@@ -717,6 +717,45 @@ def test_handoff_runs_list_show_and_draft_ingestion_status(tmp_path, capsys):
     assert "ingest_run_id: run-one" in out
 
 
+def test_handoff_runs_show_rejects_empty_run_id(tmp_path, capsys):
+    runs_root = tmp_path / ".brigade" / "handoffs" / "ingest-runs"
+    runs_root.mkdir(parents=True)
+    receipt = {
+        "run_id": "run-one",
+        "started_at": "2026-05-28T10:00:00+00:00",
+        "completed_at": "2026-05-28T10:01:00+00:00",
+        "source_root": str(tmp_path),
+        "inbox_paths": [],
+        "processed_handoff_paths": [],
+        "promoted_card_targets": [],
+        "routed_document_targets": [],
+        "skipped_handoff_paths": [],
+        "failed_handoff_paths": [],
+        "warning_count": 0,
+        "safe_summary": "processed=0",
+        "log_path": str(tmp_path / ".brigade" / "handoff-ingest" / "latest.log"),
+    }
+    (runs_root / "run-one.json").write_text(json.dumps(receipt))
+
+    args = ["handoff", "run-show"]
+    target_args = ["--target", str(tmp_path)]
+    for flags in ([], ["--json"]):
+        assert cli.main([*args, "", *target_args, *flags]) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "must not be empty" in captured.err
+
+    for selector in ("run-one", "run-o"):
+        assert cli.main([*args, selector, *target_args, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["run"]["run_id"] == "run-one"
+
+    (runs_root / "run-two.json").write_text(json.dumps({**receipt, "run_id": "run-two"}))
+    assert cli.main([*args, "run-", *target_args, "--json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "ambiguous" in captured.err
+
+
 def test_handoff_receipt_plan_and_record_external_ingest(tmp_path, capsys):
     hermes_inbox = tmp_path / ".hermes" / "memory-handoffs"
     hermes_inbox.mkdir(parents=True)
