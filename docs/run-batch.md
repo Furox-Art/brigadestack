@@ -94,7 +94,7 @@ Multilingual Plane as surrogate pairs. A golden vector in
 | A task may name an admitted capability instead of a seat, resolved once at acceptance before any worker launches. | [Capability selection](#capability-selection) |
 | Each task is shared (the default) or worktree isolated, and multiple shared writable tasks in the same dependency layer are refused. | [Isolation and concurrency](#isolation-and-concurrency) |
 | When any task requests worktree isolation, the request pins a clean 40-character Git HEAD revision at acceptance. | [Base revision pin](#base-revision-pin) |
-| Batch execution reserves, creates, and validates one checkout per isolated task before submitting any worker. | [Per-task worktrees](#per-task-worktrees) |
+| Batch execution checks all isolated paths up front and prepares dependent checkouts after their prerequisites succeed. | [Per-task worktrees](#per-task-worktrees) |
 | Setting `verify` to true runs the repository's required tests after local workers exit and their isolated worktrees settle. | [Coordinator verification](#coordinator-verification) |
 | An explicit integrate command merges retained candidate commits in order onto a new integration branch without touching the caller checkout. | [Integration](#integration) |
 | Removing a per-task worktree is an explicit final step that refuses to delete a checkout holding the only copy of work. | [Disposal](#disposal) |
@@ -228,22 +228,27 @@ the request marker never dirties the base.
 
 ## Per-task worktrees
 
-`brigade.run_batch_workspace` reserves, creates and validates one checkout per
-isolated task, and batch execution uses it before any worker is submitted:
+Before creating any checkout, Brigade checks the batch's pinned source, every
+isolated task's planned path, and whether each unbound path is available. A
+source refusal or a failed path check for a dependent task stops the batch
+before the first worker starts. A failed path check for a prerequisite-free
+task is reported on that task unless cancellation was already journaled.
+Eligible workers in its wave can still run.
 
-- Before any worker is submitted, and in plan order, each isolated task is
-  prepared. A task whose journal already records a binding replays it: the path
-  is recomputed, the binding is rebuilt, the digests must match, and the
-  checkout is validated before reuse. A task without one is checked for overlap,
-  reserved, created at the pinned base, validated, and recorded as a
-  `task.workspace-bound` fact. A task whose journal already shows an attempt is
-  left to the existing relaunch fence and gets no checkout at all.
+- Brigade prepares prerequisite-free checkouts before submitting workers. At the
+  start of each later stage it prepares a dependent task's checkout only after
+  all of that task's prerequisites have completed successfully.
+- For a new binding, Brigade reserves the path, creates the checkout at the
+  pinned base, validates it and records a `task.workspace-bound` fact. For a
+  recorded binding it recomputes the path and validates the checkout and
+  recorded digests before reuse. The existing relaunch fence handles tasks
+  that already have an attempt.
 - Immediately before each launch the checkout is validated again, including a
   pristine status. A file that appeared between creation and launch refuses that
   task.
-- A workspace refusal refuses only its own task: the closed code is reported at
-  the launch fence, its journal state is untouched, and nothing launches for it.
-  No refusal deletes or repairs anything.
+- A task-level checkout refusal reports its code and reason at the launch
+  fence. Without a cancellation request, the task stays queued and
+  attempt-free. Brigade leaves existing checkouts and files in place.
 - Each task checkout holds its own run lock from creation through worker exit,
   so `brigade runs prune-worktrees` skips a live task worktree. A `brigade` run
   started inside a task checkout while the batch holds that lock waits or
