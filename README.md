@@ -241,6 +241,7 @@ BrigadeStack (`pipx install brigadestack` or `npm install -g brigadestack`, form
   <a href="https://github.com/Mazen-alshryfy"><img src="https://github.com/Mazen-alshryfy.png?size=128" width="64" height="64" alt="Mazen-alshryfy"></a>
   <a href="https://github.com/radouane-tamouss"><img src="https://github.com/radouane-tamouss.png?size=128" width="64" height="64" alt="radouane-tamouss"></a>
   <a href="https://github.com/lumen482"><img src="https://github.com/lumen482.png?size=128" width="64" height="64" alt="lumen482"></a>
+  <a href="https://github.com/trippusultan"><img src="https://github.com/trippusultan.png?size=128" width="64" height="64" alt="trippusultan"></a>
 </p>
 
 <p align="center">
