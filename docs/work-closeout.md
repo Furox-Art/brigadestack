@@ -15,9 +15,10 @@ brigade work closeout <session-id>
 ```
 
 `verify plan` checks an explicit command or verifier manifest without running it.
-When the code map is installed and indexed, the plan ranks affected tests from
-changed files (`--file`, or `git diff --name-only HEAD`) and can suggest a
-focused command. With no command, manifest, or ranked suggestion, the plan
+When the code map is installed and indexed, the plan ranks affected tests and
+can suggest a focused command. Pass `--file` to choose the paths, or omit it
+to use staged and unstaged changes plus nonignored untracked files. With no
+command, manifest, or ranked suggestion, the plan
 asks for a focused test selector or a manifest.
 
 `verify run` executes an explicit `--command`, `--argv-json`, or `--manifest`.

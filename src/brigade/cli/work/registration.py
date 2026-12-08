@@ -278,7 +278,8 @@ def register(sub: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "Repo-relative changed file for GraphTrail affected-test ranking (repeatable). "
-            "When omitted, uses `git diff --name-only HEAD`. With no --command or --manifest, "
+            "When omitted, uses staged and unstaged changes plus nonignored untracked files. "
+            "With no --command or --manifest, "
             "the ranked suggestion becomes the planned command."
         ),
     )
