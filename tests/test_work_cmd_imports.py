@@ -5998,3 +5998,20 @@ def test_import_dismiss_returns_bounded_error_on_inbox_lock_timeout(tmp_path, mo
     assert "error:" in captured.err
     assert "import inbox lock stayed busy" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_work_import_validate_handles_invalid_utf8(tmp_path, capsys):
+    import_file = tmp_path / "invalid-utf8.jsonl"
+    import_file.write_bytes(b"\xff\n")
+
+    assert work_cmd.import_validate(input_path=import_file) == 1
+    out = capsys.readouterr().out
+    assert "errors: 1" in out
+    assert "invalid UTF-8" in out
+
+    assert work_cmd.import_validate(input_path=import_file, json_output=True) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["valid"] is False
+    assert payload["records"] == 0
+    assert len(payload["errors"]) == 1
+    assert "invalid UTF-8" in payload["errors"][0]
