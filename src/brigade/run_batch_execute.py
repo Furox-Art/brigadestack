@@ -256,7 +256,8 @@ class BatchExecution:
                     # Reject an invalid downstream path before its prerequisites launch.
                     self.refusal = (exc.code, f"task {task_id} workspace {exc.code}: {exc.reason}")
                     raise BatchError(*self.refusal) from exc
-                self.workspace_refusals[task_id] = (exc.code, exc.reason)
+                if not state.cancel_requested:
+                    self.workspace_refusals[task_id] = (exc.code, exc.reason)
         for task_id in isolated:
             if not self.depends_on[task_id] and task_id not in self.workspace_refusals:
                 self._prepare_workspace(stack, task_id, states[task_id])

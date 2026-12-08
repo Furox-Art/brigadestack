@@ -232,7 +232,8 @@ Before creating any checkout, Brigade checks the batch's pinned source, every
 isolated task's planned path, and whether each unbound path is available. A
 source refusal or a failed path check for a dependent task stops the batch
 before the first worker starts. A failed path check for a prerequisite-free
-task is reported on that task, and eligible workers in its wave can still run.
+task is reported on that task unless cancellation was already journaled.
+Eligible workers in its wave can still run.
 
 - Brigade prepares prerequisite-free checkouts before submitting workers. At the
   start of each later stage it prepares a dependent task's checkout only after

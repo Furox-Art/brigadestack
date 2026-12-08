@@ -684,3 +684,34 @@ def test_taken_root_checkout_refuses_only_that_task_in_first_wave(site, capsys, 
         assert states[task_id].workspace is None
     assert list(taken.iterdir()) == []
     assert not site.path_for("c").exists()
+
+
+def test_precancelled_root_reports_cancellation_even_with_taken_checkout(site, capsys, monkeypatch):
+    import hashlib
+
+    from brigade import run_task_inbox
+
+    run_id = "batch-" + hashlib.sha256(b"req").hexdigest()
+    run_dir = site.repo / ".brigade" / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    assert run_task_inbox.submit(run_dir, "cancel", "a", reason="operator") == "created"
+    taken = workspace.expected_path(site.repo, run_id, "a")
+    taken.mkdir(parents=True)
+
+    seen = record_cwd(monkeypatch)
+    rc, result, err = invoke(site, capsys, [site.task("a", isolation="worktree"), site.task("b", isolation="worktree")])
+    assert rc == 1, err
+    assert result["tasks"]["a"]["status"] == "cancelled"
+    assert result["tasks"]["a"]["refusal"] == {
+        "code": "cancelled-before-launch",
+        "reason": "task a was cancelled before it launched",
+    }
+    assert result["tasks"]["a"]["checkout_created"] is False
+    state = next(state for state in run_tasks.read_tasks(run_dir) if state.handle.spec.task_id == "a")
+    assert state.status == "cancelled"
+    assert state.containment == "not-launched"
+    assert state.launch_claim is None
+    assert state.workspace is None
+    assert list(taken.iterdir()) == []
+    assert seen == {"b": site.path_for("b")}
+    assert result["tasks"]["b"]["status"] == "completed"

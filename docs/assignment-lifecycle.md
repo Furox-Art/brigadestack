@@ -160,8 +160,9 @@ second checkout is prepared.
 Immediately before each launch the checkout is validated again with a pristine
 status, so a file added after creation refuses that task. A failed preflight
 path check for a dependent task stops the batch before launch. A failed path
-check for a prerequisite-free task, or a checkout creation or validation
-refusal after preflight, is reported on the affected task. A batch whose caller
+check for a prerequisite-free task is reported on that task unless cancellation
+was already journaled. A checkout creation or validation refusal after
+preflight is reported on the affected task. A batch whose caller
 workspace no longer matches the pinned base is refused whole with
 `source-changed`, and one that would route through Fleet Hub is refused with
 `isolation-remote-unsupported`, both before any launch. Each task checkout holds
