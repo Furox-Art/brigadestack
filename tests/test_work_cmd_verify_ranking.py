@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shlex
+import subprocess
 
 import pytest
 
@@ -12,6 +14,90 @@ from brigade import work_cmd
 from brigade.work_cmd import verify_ranking
 
 from tests.work_cmd_test_helpers import _init_git_repo
+
+
+def test_collect_changed_files_uses_git_status(tmp_path):
+    _init_git_repo(tmp_path)
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    tracked = [".gitignore", "staged.py", "unstaged.py", "deleted.py", "before.py"]
+    for path in tracked:
+        (tmp_path / path).write_text("ignored.py\n" if path == ".gitignore" else "original\n")
+    git("add", "--", *tracked)
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "baseline")
+    for path in ("staged.py", "unstaged.py", "ignored.py"):
+        (tmp_path / path).write_text("changed\n")
+    git("add", "--", "staged.py")
+    git("mv", "before.py", "after.py")
+    (tmp_path / "deleted.py").unlink()
+    (tmp_path / "new directory").mkdir()
+    (tmp_path / "new directory" / "new file.py").touch()
+
+    assert set(verify_ranking.collect_changed_files(tmp_path)) == {
+        "after.py",
+        "before.py",
+        "deleted.py",
+        "new directory/new file.py",
+        "staged.py",
+        "unstaged.py",
+    }
+    assert verify_ranking.collect_changed_files(tmp_path, []) == []
+    assert verify_ranking.collect_changed_files(tmp_path, ["ignored.py", "ignored.py"]) == ["ignored.py"]
+
+
+def test_collect_changed_files_non_repository(tmp_path):
+    assert verify_ranking.collect_changed_files(tmp_path) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows disallows newlines in filenames")
+def test_cli_verify_plan_preserves_path_boundaries(tmp_path, monkeypatch, capsys):
+    from brigade import cli, proc
+    from brigade.work_cmd.verification import _verify_parse_command
+
+    _init_git_repo(tmp_path)
+    (tmp_path / "pytest.ini").touch()
+    db = tmp_path / ".brigade" / "code-graph" / "code-graph.db"
+    db.parent.mkdir(parents=True)
+    db.touch()
+    (tmp_path / ".gitignore").write_text(".brigade/\n.pytest_cache/\n")
+    source = " - changed\r\nmodule.py "
+    unknown = "--unknown\nfile "
+    test = "tests/test_quoted's\nfile.py"
+    (tmp_path / "tests").mkdir()
+    for path in (source, unknown, test):
+        (tmp_path / path).touch()
+
+    monkeypatch.setattr(verify_ranking.component_bins, "resolve", lambda _name: "/fake/code-graph")
+    real_run = proc.run
+
+    def fake_run(argv, **kwargs):
+        if argv[0] != "/fake/code-graph":
+            return real_run(argv, **kwargs)
+        assert argv[:8] == ["/fake/code-graph", "--db", str(db), "affected", "--depth", "3", "--json", "--"]
+        assert set(argv[8:]) == {".gitignore", "pytest.ini", source, unknown, test}
+        return proc.Result(
+            code=0,
+            stdout=json.dumps(
+                {
+                    "changed_files": [source, test],
+                    "missing_files": [unknown],
+                    "affected_tests": [{"file_path": test, "min_hops": 0}],
+                }
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(proc, "run", fake_run)
+    assert cli.main(["work", "verify", "plan", "--target", str(tmp_path), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["graph_impact"]["changed_files"] == [source, test]
+    assert payload["graph_impact"]["missing_files"] == [unknown]
+    assert payload["ranked_candidates"][0]["test_path"] == test
+    command = payload["commands"][0]
+    assert _verify_parse_command(command, tmp_path) == (["python3", "-m", "pytest", "-q", test], {}, None)
+    assert shlex.split(payload["suggested_command"])[-1] == f"--command={command}"
 
 
 def test_verify_plan_degrades_without_graphtrail(tmp_path, capsys):
@@ -202,7 +288,6 @@ def test_confidence_for_hops_bands():
 def test_collect_changed_files_from_git(tmp_path):
     _init_git_repo(tmp_path)
     (tmp_path / "tracked.py").write_text("x = 1\n")
-    import subprocess
 
     subprocess.run(["git", "add", "tracked.py"], cwd=tmp_path, check=True, stdout=subprocess.DEVNULL)
     subprocess.run(
