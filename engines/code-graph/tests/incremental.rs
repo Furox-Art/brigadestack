@@ -947,6 +947,46 @@ fn sync_reclaims_lock_from_dead_process() {
 }
 
 #[test]
+fn multi_file_sync_rolls_back_after_a_write_error_and_can_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let conn = open_graph(root);
+
+    for i in 0..8 {
+        write_file(
+            root.join(format!("file{i}.py")),
+            "def original():\n    pass\n",
+        );
+    }
+    sync_repo(&conn, root).unwrap();
+    let before = indexed_paths(&conn);
+
+    for i in 0..8 {
+        write_file(
+            root.join(format!("file{i}.py")),
+            "def replacement():\n    return 1\n",
+        );
+    }
+    // Let the first file write succeed after all eight old rows are purged.
+    conn.execute_batch(
+        "CREATE TRIGGER fail_file_insert BEFORE INSERT ON files
+         WHEN (SELECT COUNT(*) FROM files) = 1
+         BEGIN SELECT RAISE(ABORT, 'simulated file insert failure'); END;",
+    )
+    .unwrap();
+    let err = sync_repo(&conn, root).unwrap_err();
+    assert!(err.to_string().contains("simulated file insert failure"));
+    assert_eq!(indexed_paths(&conn), before);
+    assert_eq!(symbol_count(&conn, "original"), 8);
+    assert_eq!(symbol_count(&conn, "replacement"), 0);
+
+    conn.execute_batch("DROP TRIGGER fail_file_insert").unwrap();
+    assert_eq!(sync_repo(&conn, root).unwrap().files, 8);
+    assert_eq!(symbol_count(&conn, "original"), 0);
+    assert_eq!(symbol_count(&conn, "replacement"), 8);
+}
+
+#[test]
 fn unreadable_file_is_skipped_while_valid_new_file_indexes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

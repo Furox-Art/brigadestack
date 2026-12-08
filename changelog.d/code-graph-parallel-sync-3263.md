@@ -1,0 +1,1 @@
+- Brigade Code Graph parses changed files concurrently during multi-file syncs, with up to four parser workers and ordered writes in the existing transaction.
