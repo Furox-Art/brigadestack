@@ -122,3 +122,20 @@ establish which person controlled the key, that the signer was authorized at
 the time of the decision, or that the key was held independently of whoever
 made the change. The signed `approver.kind: human` field is written by the
 signing tool and is not proof of a person.
+
+### Reviewing independent human approval
+
+Approval separation of duties compares recorded principal names and key
+fingerprints. A valid signature establishes that the signed statement verifies
+with the corresponding key. A trusted signature means the verifier trusts that
+key under its configured policy. Neither result identifies the person who held
+the key at decision time. Key rotation alone does not establish a change of
+person.
+
+If your policy requires independent people, check the requester and approver
+against your identity and key-custody records for the date of the decision.
+Confirm who controlled each principal and key, whether each person was
+authorized for their role then, and whether the two people were independent.
+Record the supporting evidence alongside the verification result. If the records
+cannot establish custody or authorization, record it as unknown. A
+`COMPLETE-OK` result alone cannot establish independent human approval.
