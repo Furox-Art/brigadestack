@@ -1098,7 +1098,7 @@ def _load_import_jsonl(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        return [], [f"{path}: invalid UTF-8 encoding: {exc.reason}"]
+        return [], [f"{path}: invalid UTF-8 encoding: {exc}"]
     except OSError as exc:
         return [], [f"{path}: {exc}"]
     return _parse_import_jsonl(text)
